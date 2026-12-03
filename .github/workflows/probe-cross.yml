@@ -1,0 +1,46 @@
+name: probe-cross
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          clang --version | head -2
+          ld.lld --version
+
+      - name: sdk
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks sdks
+          cd sdks && git sparse-checkout set iPhoneOS16.5.sdk
+          du -sh iPhoneOS16.5.sdk
+          ls iPhoneOS16.5.sdk
+          echo "== libs =="
+          ls iPhoneOS16.5.sdk/usr/lib | grep -E 'crt1|libSystem|libobjc|libc\+\+' | head
+          echo "== frameworks =="
+          ls iPhoneOS16.5.sdk/System/Library/Frameworks | head -5
+
+      - name: hello
+        run: |
+          cat > hello.m <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+          int main(int argc, char **argv) {
+            @autoreleasepool { NSLog(@"hi from ios target"); }
+            return 0;
+          }
+          EOF
+          SDK=$PWD/sdks/iPhoneOS16.5.sdk
+          set -x
+          clang -target arm64-apple-ios15.0 -isysroot "$SDK" -fobjc-arc -O2 -c hello.m -o hello.o || exit 11
+          file hello.o
+          clang -target arm64-apple-ios15.0 -isysroot "$SDK" -fuse-ld=lld \
+            -Wl,-platform_version -Wl,ios -Wl,15.0 -Wl,15.0 \
+            hello.o -framework Foundation -framework UIKit -o hello || exit 12
+          file hello
+          llvm-objdump --macho --private-headers hello | head -40
