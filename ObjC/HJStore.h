@@ -28,5 +28,6 @@ typedef void (^HJResult)(NSString *error, id body);
 
 - (NSString *)profileJSON;
 - (NSString *)saveProfileJSON:(NSString *)text;
+- (NSString *)importSessionBackup:(NSString *)raw;
 
 @end
