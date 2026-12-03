@@ -64,6 +64,9 @@
 
     [stack addArrangedSubview:HJPrimaryButton(@"登录", self, @selector(login))];
 
+    UIButton *importButton = HJRowButton(@"导入会话备份（从安卓版导出）", self, @selector(importBackup));
+    [stack addArrangedSubview:importButton];
+
     self.tip = HJLabel(@"", [UIFont systemFontOfSize:13], HJSub());
     [stack addArrangedSubview:self.tip];
 
@@ -101,6 +104,24 @@
         weakSelf.tip.text = @"登录成功";
         [weakSelf enterHome];
     }];
+}
+
+- (void)importBackup {
+    NSString *text = [UIPasteboard generalPasteboard].string ?: @"";
+    if (![text containsString:@"hajirui-session"]) {
+        // 退回到 Documents 里的 session-import.json
+        NSString *path = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject]
+                          stringByAppendingPathComponent:@"session-import.json"];
+        text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    }
+    if (![text containsString:@"hajirui-session"]) {
+        self.tip.text = @"没找到备份：先把 JSON 复制到剪贴板，或放进「文件 App → 哈基瑞 → session-import.json」";
+        return;
+    }
+    NSString *error = [[HJStore shared] importSessionBackup:text];
+    if (error) { self.tip.text = error; return; }
+    self.tip.text = @"会话已导入";
+    [self enterHome];
 }
 
 - (void)enterHome {
