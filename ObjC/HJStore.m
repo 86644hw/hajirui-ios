@@ -444,6 +444,66 @@ static NSString *HJPretty(id obj) {
     }];
 }
 
+- (NSString *)importSessionBackup:(NSString *)raw {
+    NSString *text = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!text.length) return @"内容为空";
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![root isKindOfClass:[NSDictionary class]]) return @"不是有效 JSON";
+    NSDictionary *dict = root;
+    NSString *format = HJStr(dict[@"format"]);
+    if (![format isEqualToString:@"hajirui-session"]) return @"不是哈基瑞会话备份（format 应为 hajirui-session）";
+    NSInteger version = [dict[@"version"] integerValue];
+    if (version != 1) return [NSString stringWithFormat:@"不支持的备份版本 %ld（只支持 1）", (long)version];
+
+    id sessObj = dict[@"session"];
+    if (![sessObj isKindOfClass:[NSDictionary class]]) return @"备份里缺少 session";
+    NSDictionary *sess = sessObj;
+
+    NSDictionary *map = @{
+        @"refreshToken": @[@"refreshToken", @"refresh_token"],
+        @"accessToken": @[@"accessToken", @"access_token"],
+        @"sdkToken": @[@"sdkToken", @"sdk_token"],
+        @"userId": @[@"userId"],
+        @"dtspUserId": @[@"dtspUserId"],
+        @"stspUserId": @[@"stspUserId"],
+        @"vin": @[@"vin"],
+        @"phone": @[@"phone"]
+    };
+    for (NSString *key in map) {
+        for (NSString *src in map[key]) {
+            NSString *v = HJStr(sess[src]);
+            if (v.length) { self.session[key] = v; break; }
+        }
+    }
+    if (sess[@"platform"] != nil) self.session[@"platform"] = HJStr(sess[@"platform"]) ?: @"0";
+
+    NSMutableArray *vehicles = [NSMutableArray array];
+    id arr = sess[@"vehicles"];
+    if ([arr isKindOfClass:[NSArray class]]) {
+        for (id node in (NSArray *)arr) {
+            if (![node isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *v = node;
+            NSString *vin = HJStr(v[@"vin"]) ?: @"";
+            if (!vin.length) continue;
+            NSString *name = HJStr(v[@"standardName"]) ?: vin;
+            NSString *vid = HJStr(v[@"vehicleId"]) ?: vin;
+            NSString *lic = HJStr(v[@"licensenum"]) ?: @"";
+            [vehicles addObject:@{@"id": vid, @"name": name, @"vin": vin, @"series": lic}];
+        }
+    }
+    self.vehicles = vehicles;
+
+    [self writeJSON:self.session name:@"session.json"];
+    [self log:@"导入会话备份" detail:[NSString stringWithFormat:@"accessToken=%@ sdkToken=%@ userId=%@ vin=%@ 车辆=%lu",
+                                     [self.session[@"accessToken"] length] ? @"有" : @"无",
+                                     [self.session[@"sdkToken"] length] ? @"有" : @"无",
+                                     HJStr(self.session[@"userId"]) ?: @"",
+                                     HJStr(self.session[@"vin"]) ?: @"",
+                                     (unsigned long)vehicles.count]];
+    return nil;
+}
+
 - (NSString *)profileJSON {
     NSData *d = [NSJSONSerialization dataWithJSONObject:self.profile
                                                 options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
