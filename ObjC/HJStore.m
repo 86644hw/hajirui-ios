@@ -102,12 +102,13 @@ static NSString *HJPretty(id obj) {
         @"appSecretPath": @"/api/v1/uaa/mobile/token/secret/app",
         @"vehicleListPath": @"/iapp/appUserCar/v2/myCarList",
         @"commonHeaders": @{
-            @"User-Agent": @"Hajirui/1.0 (personal car app; +https://hajirui-api.dalao.me)",
-            @"Accept": @"application/json",
-            @"Content-Type": @"application/json",
-            @"clientType": @"APP",
-            @"channelCode": @"cheryApp",
-            @"appId": @"cheryApp"
+            @"Content-Type": @"application/json; charset=utf-8",
+            @"User-Agent": @"okhttp/5.2.1",
+            @"Accept-Language": @"zh-CN",
+            @"agent": @"android",
+            @"request-channel": @"app",
+            @"appVersion": @"3.8.6",
+            @"appVersionCode": @"26111301"
         },
         @"controlHeaders": @{
             @"sdkToken": @"${sdkToken}",
@@ -115,9 +116,10 @@ static NSString *HJPretty(id obj) {
             @"Accept": @"application/json",
             @"Content-Type": @"application/json"
         },
-        @"extraSmsParams": @{@"smsType": @"1"},
-        @"extraSmsLoginParams": @{@"loginType": @"SMS"},
-        @"extraPasswordParams": @{@"loginType": @"PASSWORD"}
+        @"smsTemplate": @"register_verification_code",
+        @"extraSmsParams": @{},
+        @"extraSmsLoginParams": @{},
+        @"extraPasswordParams": @{}
     };
 }
 
@@ -266,11 +268,11 @@ static NSString *HJPretty(id obj) {
 - (void)adopt:(id)body phone:(NSString *)phone {
     if (![self.session[@"phone"] length] && phone) self.session[@"phone"] = phone;
     NSDictionary *table = @{
-        @"accessToken": @[@"access_token", @"accessToken"],
-        @"refreshToken": @[@"refresh_token", @"refreshToken"],
+        @"accessToken": @[@"access_token", @"accessToken", @"token"],
+        @"refreshToken": @[@"refresh_token", @"refreshToken", @"refreshTokenValue"],
         @"sdkToken": @[@"sdk_token", @"sdkToken"],
         @"tspToken": @[@"tsp_token", @"tspToken"],
-        @"userId": @[@"userId", @"user_id"]
+        @"userId": @[@"userId", @"user_id", @"dtspUserId", @"stspUserId"]
     };
     for (NSString *key in table) {
         NSString *v = HJStr(HJDeepFind(body, table[key], 0));
@@ -282,32 +284,45 @@ static NSString *HJPretty(id obj) {
 - (void)sendSMS:(NSString *)phone done:(HJResult)done {
     NSString *base = self.profile[@"uaaBase"];
     NSString *path = self.profile[@"smsPath"];
-    NSMutableDictionary *body = [@{@"phone": phone ?: @""} mutableCopy];
+    NSMutableDictionary *body = [@{@"mobile": phone ?: @"",
+                                   @"template": HJStr(self.profile[@"smsTemplate"]) ?: @"register_verification_code"}
+                                 mutableCopy];
     id extra = self.profile[@"extraSmsParams"];
     if ([extra isKindOfClass:[NSDictionary class]]) [body addEntriesFromDictionary:extra];
 
     [self requestBase:base path:path method:@"POST" headers:[self headersWith:@{}] json:body
                  done:^(NSInteger status, id resp) {
-        [self log:@"发送验证码" detail:[NSString stringWithFormat:@"HTTP %ld\n%@", (long)status, HJPretty(resp)]];
-        done(status < 400 ? nil : [NSString stringWithFormat:@"发送失败 HTTP %ld", (long)status], resp);
+        NSString *text = HJPretty(resp);
+        [self log:@"发送验证码" detail:[NSString stringWithFormat:@"HTTP %ld\n%@", (long)status, text]];
+        NSString *msg = HJStr(HJDeepFind(resp, @[@"error", @"message", @"msg"], 0)) ?: @"";
+        if ([msg containsString:@"slide"] || [msg containsString:@"滑动"] || [msg containsString:@"Slip verification"]) {
+            done(@"服务端要求滑块验证：先在安卓版点一次「获取验证码」，再回这里输验证码", resp);
+            return;
+        }
+        if (status >= 400) { done([NSString stringWithFormat:@"发送失败 HTTP %ld %@", (long)status, msg], resp); return; }
+        done(nil, resp);
     }];
 }
 
 - (void)loginSMS:(NSString *)phone code:(NSString *)code done:(HJResult)done {
-    NSMutableDictionary *body = [@{@"phone": phone ?: @"",
-                                   @"loginName": phone ?: @"",
-                                   @"smsOTPCode": code ?: @""} mutableCopy];
+    NSMutableDictionary *body = [@{@"mobile": phone ?: @"",
+                                   @"verificationCode": code ?: @""} mutableCopy];
     id extra = self.profile[@"extraSmsLoginParams"];
     if ([extra isKindOfClass:[NSDictionary class]]) [body addEntriesFromDictionary:extra];
 
     [self requestBase:self.profile[@"uaaBase"] path:self.profile[@"smsLoginPath"]
                method:@"POST" headers:[self headersWith:@{}] json:body
                  done:^(NSInteger status, id resp) {
-        [self log:@"短信登录" detail:[NSString stringWithFormat:@"HTTP %ld\n%@", (long)status, HJPretty(resp)]];
-        if (status >= 400) { done([NSString stringWithFormat:@"登录失败 HTTP %ld", (long)status], resp); return; }
+        [self log:@"验证码登录" detail:[NSString stringWithFormat:@"HTTP %ld\n%@", (long)status, HJPretty(resp)]];
+        [self writeJSON:(resp ?: @{}) name:@"last-login.json"];
+        if (status >= 400) {
+            NSString *msg = HJStr(HJDeepFind(resp, @[@"error", @"message", @"msg"], 0)) ?: @"";
+            done(msg.length ? msg : [NSString stringWithFormat:@"登录失败 HTTP %ld", (long)status], resp);
+            return;
+        }
         [self adopt:resp phone:phone];
-        if (![self isSignedIn]) { done(@"返回里没找到 token，去设置里校准接口", resp); return; }
-        [self refreshSecret:^(NSString *e, id b) { done(nil, resp); }];
+        if (![self isSignedIn]) { done(@"返回里没找到 token（已导出到「文件/哈基瑞/last-login.json」，发我）", resp); return; }
+        done(nil, resp);
     }];
 }
 
